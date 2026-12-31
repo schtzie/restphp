@@ -4,7 +4,7 @@
 > A Rust-hosted PHP runtime with a custom Zend SAPI bridge and one NTS PHP worker per process.
 
 [![License](https://img.shields.io/badge/license-MIT%2FApache--2.0-blue.svg)](LICENSE)
-[![PHP](https://img.shields.io/badge/php-8.2%20|%208.3%20|%208.4-777bb4.svg)](https://www.php.net/)
+[![PHP](https://img.shields.io/badge/php-8.2%20|%208.3%20|%208.4%20|%208.5%20|%208.6%20(NTS%2C%2064--bit)-777bb4.svg)](https://www.php.net/)
 [![Rust](https://img.shields.io/badge/rust-stable-orange.svg)](https://www.rust-lang.org/)
 [![Documentation](https://img.shields.io/badge/docs-vitepress-646cff.svg)](https://arsyadal.github.io/restphp/)
 
@@ -78,7 +78,7 @@ restphp --version
 
 ### Option 2: Build from Source with Cargo
 
-Ensure you have `php-dev` and build essentials installed:
+Ensure you have PHP 8.2, 8.3, 8.4, 8.5, or 8.6 (NTS, 64-bit) with `php-dev` and build essentials installed:
 
 ```bash
 # Ubuntu / Debian
@@ -94,7 +94,7 @@ sudo cp target/release/restphp /usr/local/bin/
 ```
 
 ```powershell
-# Windows x64 (PowerShell, Rust MSVC, Visual Studio 2022 C++ Build Tools)
+# Windows x64 (PowerShell, Rust MSVC, VS 2022 for PHP 8.2-8.5 or VS 2026 for PHP 8.6; NTS x64)
 .\scripts\setup-windows-php.ps1 -PhpVersion 8.4
 cargo build --release
 .\target\release\restphp.exe serve --entrypoint public/index.php
