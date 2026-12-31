@@ -15,14 +15,18 @@ permissions:
 
 jobs:
   build-release:
-    name: Build & Release Binary
+    name: Build & Release Binary (PHP ${{ matrix.php }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.4", "8.5", "8.6"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: ./.github/actions/setup-php-embed
         with:
-          php-version: '8.4'
+          php-version: ${{ matrix.php }}
 
       - name: Setup Rust Toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -31,21 +35,30 @@ jobs:
         run: cargo build --release
 
       - name: Verify release runtime
+        env:
+          MATRIX_PHP: ${{ matrix.php }}
         run: |
           target/release/restphp --version
-          target/release/restphp -e 'echo PHP_OS_FAMILY, ":", PHP_VERSION;' | grep 'Linux:8\.4\.'
+          ESCAPED="$(printf '%s' "$MATRIX_PHP" | sed 's/\./\\./g')"
+          target/release/restphp -e 'echo PHP_OS_FAMILY, ":", PHP_VERSION;' | grep "Linux:${ESCAPED}\\."
 
       - name: Package Binary
+        env:
+          MATRIX_PHP: ${{ matrix.php }}
         run: |
           mkdir -p release-dist
-          cp target/release/restphp release-dist/restphp-linux-x86_64
-          tar -czf release-dist/restphp-linux-x86_64.tar.gz -C release-dist restphp-linux-x86_64
+          cp target/release/restphp "release-dist/restphp-linux-x86_64-php${MATRIX_PHP}"
+          tar -czf "release-dist/restphp-linux-x86_64-php${MATRIX_PHP}.tar.gz" -C release-dist "restphp-linux-x86_64-php${MATRIX_PHP}"
+          if [ "$MATRIX_PHP" = "8.4" ]; then
+            cp target/release/restphp release-dist/restphp-linux-x86_64
+            tar -czf release-dist/restphp-linux-x86_64.tar.gz -C release-dist restphp-linux-x86_64
+          fi
 
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/')
         with:
-          name: restphp-linux-x86_64
-          path: release-dist/restphp-linux-x86_64.tar.gz
+          name: restphp-linux-x86_64-php${{ matrix.php }}
+          path: release-dist/*.tar.gz
           if-no-files-found: error
 
   publish:
@@ -57,9 +70,10 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: restphp-linux-x86_64
+          pattern: restphp-linux-x86_64-php*
           path: release-dist
+          merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: release-dist/restphp-linux-x86_64.tar.gz
+          files: release-dist/*.tar.gz
           generate_release_notes: true

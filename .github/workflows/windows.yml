@@ -50,30 +50,39 @@ jobs:
       - name: Run native Rust and HTTP regressions
         run: cargo test -- --test-threads=1
       - name: Exercise release executable
-        if: matrix.php == '8.4'
+        if: contains(fromJSON('["8.4","8.5","8.6"]'), matrix.php)
+        env:
+          MATRIX_PHP: ${{ matrix.php }}
         shell: pwsh
         run: |
           cargo build --release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./target/release/restphp.exe --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $escaped = [regex]::Escape($env:MATRIX_PHP)
           $output = ./target/release/restphp.exe -e "echo PHP_OS_FAMILY, ':', PHP_VERSION;"
-          if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -notmatch 'Windows:8\.4\.') {
+          if ($LASTEXITCODE -ne 0 -or ($output -join "`n") -notmatch "Windows:$escaped\.") {
             throw "Native PHP evaluation failed: $output"
           }
       - name: Package executable with matching PHP DLLs
-        if: matrix.php == '8.4'
+        if: contains(fromJSON('["8.4","8.5","8.6"]'), matrix.php)
+        env:
+          MATRIX_PHP: ${{ matrix.php }}
         shell: pwsh
         run: |
           Copy-Item ./target/release/restphp.exe "$env:RESTPHP_PHP_RUNTIME\restphp.exe"
           Copy-Item LICENSE, LICENSE-MIT, LICENSE-APACHE -Destination $env:RESTPHP_PHP_RUNTIME
           Copy-Item docs/guide/windows.md "$env:RESTPHP_PHP_RUNTIME\RESTPHP-WINDOWS.md"
-          Compress-Archive "$env:RESTPHP_PHP_RUNTIME\*" restphp-windows-x86_64.zip
+          New-Item -ItemType Directory -Force -Path windows-dist | Out-Null
+          Compress-Archive "$env:RESTPHP_PHP_RUNTIME\*" "windows-dist\restphp-windows-x86_64-php$($env:MATRIX_PHP).zip"
+          if ($env:MATRIX_PHP -eq '8.4') {
+            Copy-Item "windows-dist\restphp-windows-x86_64-php8.4.zip" "windows-dist\restphp-windows-x86_64.zip"
+          }
       - uses: actions/upload-artifact@v4
-        if: matrix.php == '8.4'
+        if: contains(fromJSON('["8.4","8.5","8.6"]'), matrix.php)
         with:
-          name: restphp-windows-x86_64
-          path: restphp-windows-x86_64.zip
+          name: restphp-windows-x86_64-php${{ matrix.php }}
+          path: windows-dist/*.zip
           if-no-files-found: error
 
   publish:
@@ -85,7 +94,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: restphp-windows-x86_64
+          pattern: restphp-windows-x86_64-php*
+          path: windows-dist
+          merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
-          files: restphp-windows-x86_64.zip
+          files: windows-dist/*.zip
