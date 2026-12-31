@@ -21,15 +21,16 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SUPPORTED = {
     "8.2": (10, 11, 12),
-    "8.3": (10, 11, 12),
-    "8.4": (11, 12),
+    "8.3": (10, 11, 12, 13),
+    "8.4": (11, 12, 13),
     "8.5": (11, 12, 13),
-    "8.6": (13),
+    "8.6": (12, 13),
 }
 VERSIONS = {
     10: {"skeleton": "10.3.3", "framework": "10.50.4"},
     11: {"skeleton": "11.6.1", "framework": "11.57.1"},
     12: {"skeleton": "12.12.2", "framework": "12.70.2"},
+    13: {"skeleton": "13.11.0", "framework": "13.50.0"},
 }
 OCTANE_VERSION = "2.22.0"
 
@@ -300,7 +301,7 @@ def exercise(app, php, binary, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--laravel", type=int, choices=(10, 11, 12), required=True)
+    parser.add_argument("--laravel", type=int, choices=sorted(VERSIONS), required=True)
     parser.add_argument("--php", default=os.environ.get("PHP_BINARY", "php"))
     parser.add_argument("--composer", default=os.environ.get("COMPOSER", "composer"))
     parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/restphp")

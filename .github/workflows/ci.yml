@@ -108,19 +108,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Official upstream support: Laravel 10 (8.1-8.3), 11 (8.2-8.4), 12 (8.2-8.5).
-          # (8.5, 11) and (8.6, 12) are Composer-allowed forward-compat checks pending CI verification.
+          # Official support: L10 (8.1-8.3), L11 (8.2-8.4), L12 (8.2-8.5), L13 (8.3-8.5).
+          # (8.5, 11), (8.6, 12), and (8.6, 13) are Composer-allowed forward-compat checks.
           - {php: "8.2", laravel: "10"}
           - {php: "8.2", laravel: "11"}
           - {php: "8.2", laravel: "12"}
           - {php: "8.3", laravel: "10"}
           - {php: "8.3", laravel: "11"}
           - {php: "8.3", laravel: "12"}
+          - {php: "8.3", laravel: "13"}
           - {php: "8.4", laravel: "11"}
           - {php: "8.4", laravel: "12"}
+          - {php: "8.4", laravel: "13"}
           - {php: "8.5", laravel: "11"}
           - {php: "8.5", laravel: "12"}
+          - {php: "8.5", laravel: "13"}
           - {php: "8.6", laravel: "12"}
+          - {php: "8.6", laravel: "13"}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-php-embed
