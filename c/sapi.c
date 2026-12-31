@@ -25,9 +25,20 @@
 #include <main/php_output.h>
 #include <main/php_streams.h>
 #include <ext/standard/php_fopen_wrappers.h>
+#ifdef ZTS
+#include <TSRM/TSRM.h>
+#endif
 
 #ifdef ZTS
-#error "RestPHP requires a non-thread-safe (NTS) PHP build"
+#  if defined(_MSC_VER)
+#    define RESTPHP_TLS __declspec(thread)
+#  elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#    define RESTPHP_TLS _Thread_local
+#  else
+#    define RESTPHP_TLS __thread
+#  endif
+#else
+#  define RESTPHP_TLS
 #endif
 
 #if defined(_MSC_VER) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 201112L)
@@ -67,13 +78,13 @@ RESTPHP_STATIC_ASSERT(
 
 extern int restphp_rs_worker_next(void *bridge);
 extern void restphp_rs_worker_finish(void *bridge, int success);
-static void *restphp_worker_bridge = NULL;
-static bool restphp_worker_stopped = false;
-static bool restphp_worker_in_callback = false;
-static bool restphp_variable_bailout = false;
-static bool restphp_request_modules_live = true;
-static zval restphp_boot_env;
-static zval restphp_boot_server;
+static RESTPHP_TLS void *restphp_worker_bridge = NULL;
+static RESTPHP_TLS bool restphp_worker_stopped = false;
+static RESTPHP_TLS bool restphp_worker_in_callback = false;
+static RESTPHP_TLS bool restphp_variable_bailout = false;
+static RESTPHP_TLS bool restphp_request_modules_live = true;
+static RESTPHP_TLS zval restphp_boot_env;
+static RESTPHP_TLS zval restphp_boot_server;
 
 static void restphp_sapi_register_variables(zval *variables);
 PHP_FUNCTION(restphp_handle_request);
@@ -224,9 +235,37 @@ static sapi_module_struct restphp_sapi_module = {
  * Subsystem Lifecycle Implementation
  */
 
+int restphp_is_zts(void) {
+#ifdef ZTS
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int restphp_thread_init(void) {
+#ifdef ZTS
+    if (!ts_resource(0)) {
+        return FAILURE;
+    }
+#endif
+    return SUCCESS;
+}
+
+void restphp_thread_shutdown(void) {
+#ifdef ZTS
+    ts_free_thread();
+#endif
+}
+
 int restphp_sapi_init(void) {
     volatile int status = FAILURE;
     volatile bool sapi_initialized = false;
+#ifdef ZTS
+    if (!php_tsrm_startup()) {
+        return FAILURE;
+    }
+#endif
     zend_first_try {
 #ifdef SIGPIPE
         signal(SIGPIPE, SIG_IGN);
@@ -243,12 +282,17 @@ int restphp_sapi_init(void) {
     } zend_catch {
         status = FAILURE;
     } zend_end_try();
-    if (status != SUCCESS && sapi_initialized) {
-        zend_first_try {
-            sapi_shutdown();
-        } zend_catch {
-            restphp_rs_log_message("PHP SAPI cleanup after startup failure bailed out", 3);
-        } zend_end_try();
+    if (status != SUCCESS) {
+        if (sapi_initialized) {
+            zend_first_try {
+                sapi_shutdown();
+            } zend_catch {
+                restphp_rs_log_message("PHP SAPI cleanup after startup failure bailed out", 3);
+            } zend_end_try();
+        }
+#ifdef ZTS
+        tsrm_shutdown();
+#endif
     }
     return status;
 }
@@ -264,6 +308,9 @@ void restphp_sapi_teardown(void) {
     } zend_catch {
         restphp_rs_log_message("PHP SAPI shutdown bailed out", 3);
     } zend_end_try();
+#ifdef ZTS
+    tsrm_shutdown();
+#endif
 }
 
 /*

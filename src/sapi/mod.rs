@@ -11,8 +11,96 @@ use std::ffi::{CString, NulError};
 use std::os::raw::{c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Mutex};
+use std::thread;
 
 static ENGINE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ZTS_SAPI_REFCOUNT: Mutex<usize> = Mutex::new(0);
+static ZTS_SAPI_OWNER: Mutex<Option<ZtsOwnerThread>> = Mutex::new(None);
+
+struct ZtsOwnerThread {
+    stop_tx: mpsc::Sender<()>,
+    join_handle: thread::JoinHandle<()>,
+}
+
+/// Returns `true` when compiled against a ZTS (thread-safe) PHP build.
+#[inline]
+pub fn is_zts() -> bool {
+    unsafe { ffi::restphp_is_zts() != 0 }
+}
+
+/// Refcounted process-level SAPI/TSRM lifetime guard for ZTS builds.
+///
+/// Initialization and teardown run on one dedicated OS thread so TSRM/SAPI
+/// shutdown always executes on the same thread as `php_module_startup()`,
+/// even when callers move `WorkerHandle` across Tokio threads.
+pub struct SapiRuntimeGuard {
+    _private: (),
+}
+
+impl SapiRuntimeGuard {
+    /// Initializes process-wide TSRM, SAPI, and PHP modules once per process.
+    pub fn acquire() -> Result<Self, String> {
+        let mut count = ZTS_SAPI_REFCOUNT
+            .lock()
+            .map_err(|_| "PHP SAPI lifetime lock poisoned".to_string())?;
+        if *count == 0 {
+            let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+            let (stop_tx, stop_rx) = mpsc::channel::<()>();
+            let join_handle = thread::Builder::new()
+                .name("restphp-sapi-owner".to_string())
+                .spawn(move || {
+                    if unsafe { ffi::restphp_sapi_init() } != 0 {
+                        let _ = ready_tx.send(Err("PHP module startup failed".to_string()));
+                        return;
+                    }
+                    let _ = ready_tx.send(Ok(()));
+                    let _ = stop_rx.recv();
+                    unsafe {
+                        ffi::restphp_sapi_teardown();
+                    }
+                })
+                .map_err(|e| format!("Failed to spawn ZTS SAPI owner thread: {e}"))?;
+            match ready_rx.recv() {
+                Ok(Ok(())) => {
+                    if let Ok(mut owner) = ZTS_SAPI_OWNER.lock() {
+                        *owner = Some(ZtsOwnerThread {
+                            stop_tx,
+                            join_handle,
+                        });
+                    }
+                }
+                Ok(Err(err)) => {
+                    let _ = join_handle.join();
+                    return Err(err);
+                }
+                Err(_) => {
+                    let _ = join_handle.join();
+                    return Err("ZTS SAPI owner thread exited during startup".to_string());
+                }
+            }
+        }
+        *count += 1;
+        Ok(Self { _private: () })
+    }
+}
+
+impl Drop for SapiRuntimeGuard {
+    fn drop(&mut self) {
+        if let Ok(mut count) = ZTS_SAPI_REFCOUNT.lock() {
+            if *count > 0 {
+                *count -= 1;
+                if *count == 0 {
+                    let owner = ZTS_SAPI_OWNER.lock().ok().and_then(|mut slot| slot.take());
+                    if let Some(owner) = owner {
+                        let _ = owner.stop_tx.send(());
+                        let _ = owner.join_handle.join();
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// Target for script execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,14 +129,39 @@ pub struct PhpResponse {
 ///
 /// Non-`Send` / Non-`Sync` to enforce execution strictly on the dedicated OS worker thread.
 pub struct PhpEngine {
+    owns_process_sapi: bool,
+    thread_attached: bool,
     _marker: std::marker::PhantomData<*mut ()>,
 }
 
 impl PhpEngine {
-    /// Boots the SAPI and initializes the Zend Engine VM.
+    /// Boots the SAPI and initializes the Zend Engine VM on this thread.
     ///
-    /// Must be called once on the dedicated worker thread.
+    /// On NTS builds only one VM may be active per process. On ZTS builds,
+    /// prefer [`WorkerHandle`] (which holds [`SapiRuntimeGuard`] and calls
+    /// [`Self::init_worker_thread`] on each worker thread).
     pub fn init() -> Result<Self, String> {
+        if is_zts() {
+            if ENGINE_ACTIVE
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return Err(
+                    "Standalone PhpEngine::init() may only be called once; use WorkerHandle or init_worker_thread() in ZTS mode"
+                        .to_string(),
+                );
+            }
+            if unsafe { ffi::restphp_sapi_init() } != 0 {
+                ENGINE_ACTIVE.store(false, Ordering::Release);
+                return Err("PHP module startup failed".to_string());
+            }
+            tracing::info!("✅ [PhpEngine] RestPHP ZTS SAPI initialized successfully.");
+            return Ok(Self {
+                owns_process_sapi: true,
+                thread_attached: false,
+                _marker: std::marker::PhantomData,
+            });
+        }
         if ENGINE_ACTIVE
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -61,6 +174,25 @@ impl PhpEngine {
         }
         tracing::info!("✅ [PhpEngine] RestPHP SAPI initialized successfully.");
         Ok(Self {
+            owns_process_sapi: true,
+            thread_attached: false,
+            _marker: std::marker::PhantomData,
+        })
+    }
+
+    /// Attaches the calling OS worker thread to an already-initialized ZTS SAPI.
+    ///
+    /// Caller must hold a live [`SapiRuntimeGuard`] until after this engine drops.
+    pub fn init_worker_thread(_guard: &SapiRuntimeGuard) -> Result<Self, String> {
+        if !is_zts() {
+            return Err("init_worker_thread requires a ZTS PHP build".to_string());
+        }
+        if unsafe { ffi::restphp_thread_init() } != 0 {
+            return Err("Failed to initialize TSRM thread storage".to_string());
+        }
+        Ok(Self {
+            owns_process_sapi: false,
+            thread_attached: true,
             _marker: std::marker::PhantomData,
         })
     }
@@ -239,9 +371,16 @@ impl PhpEngine {
 impl Drop for PhpEngine {
     fn drop(&mut self) {
         unsafe {
-            ffi::restphp_sapi_teardown();
+            if self.thread_attached {
+                ffi::restphp_thread_shutdown();
+            }
+            if self.owns_process_sapi {
+                ffi::restphp_sapi_teardown();
+            }
         }
-        ENGINE_ACTIVE.store(false, Ordering::Release);
+        if self.owns_process_sapi {
+            ENGINE_ACTIVE.store(false, Ordering::Release);
+        }
     }
 }
 

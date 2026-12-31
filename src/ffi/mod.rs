@@ -10,11 +10,20 @@ extern "C" {
     // Custom SAPI Shim Lifecycle Functions (implemented in c/sapi.c)
     // =========================================================================
 
-    /// Initializes RestPHP SAPI module and boots PHP module subsystem.
+    /// Returns `1` when compiled against a ZTS (thread-safe) PHP build, `0` for NTS.
+    pub fn restphp_is_zts() -> c_int;
+
+    /// Initializes RestPHP SAPI module and boots PHP module subsystem (and TSRM in ZTS builds).
     pub fn restphp_sapi_init() -> c_int;
 
-    /// Shuts down PHP module subsystem and SAPI module.
+    /// Shuts down PHP module subsystem, SAPI module (and TSRM in ZTS builds).
     pub fn restphp_sapi_teardown();
+
+    /// Attaches the calling OS thread to TSRM in ZTS builds (no-op on NTS).
+    pub fn restphp_thread_init() -> c_int;
+
+    /// Frees the calling OS thread's TSRM storage in ZTS builds (no-op on NTS).
+    pub fn restphp_thread_shutdown();
 
     /// Configures `SG(server_context)` and `SG(request_info)` for an incoming request.
     ///
@@ -70,7 +79,11 @@ extern "C" {
     );
 }
 
-#[cfg_attr(windows, link(name = "php8", kind = "dylib"))]
+#[cfg_attr(
+    all(windows, not(feature = "zts")),
+    link(name = "php8", kind = "dylib")
+)]
+#[cfg_attr(all(windows, feature = "zts"), link(name = "php8ts", kind = "dylib"))]
 extern "C" {
 
     // =========================================================================

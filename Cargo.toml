@@ -36,6 +36,7 @@ cc = "1.0"
 default = ["hot-reload"]
 hot-reload = ["dep:notify"]
 generate-bindings = ["dep:bindgen"]
+zts = []
 
 [profile.release]
 opt-level = 3

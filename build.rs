@@ -9,6 +9,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PHP_DEV_DIR");
     println!("cargo:rerun-if-env-changed=PHP_EMBED_LIB_NAME");
     println!("cargo:rerun-if-env-changed=PHP_EMBED_LIB_DIR");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_ZTS");
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let mut build = cc::Build::new();
@@ -52,6 +53,14 @@ fn configure_php_config(build: &mut cc::Build) {
     let library = std::env::var("PHP_EMBED_LIB_NAME").unwrap_or_else(|_| "php".into());
     println!("cargo:rustc-link-lib={library}");
 
+    if std::env::var_os("CARGO_FEATURE_ZTS").is_some()
+        && !config("--configure-options").contains("--enable-zts")
+    {
+        println!(
+            "cargo:warning=Cargo feature 'zts' is enabled, but php-config --configure-options does not report --enable-zts"
+        );
+    }
+
     let includes = config("--includes");
     for flag in includes.split_whitespace() {
         if let Some(path) = flag.strip_prefix("-I") {
@@ -71,9 +80,14 @@ fn configure_windows(build: &mut cc::Build) {
         Ok("x86_64"),
         "Windows currently requires x64 PHP and Rust"
     );
-    let dev_dir = PathBuf::from(std::env::var_os("PHP_DEV_DIR").expect(
-        "Set PHP_DEV_DIR to the extracted x64 NTS PHP development pack (containing include/ and lib/)",
-    ));
+    let zts = std::env::var_os("CARGO_FEATURE_ZTS").is_some();
+    let expected_lib = if zts { "php8ts" } else { "php8" };
+    let dev_dir = PathBuf::from(std::env::var_os("PHP_DEV_DIR").unwrap_or_else(|| {
+        panic!(
+            "Set PHP_DEV_DIR to the extracted x64 {} PHP development pack (containing include/ and lib/)",
+            if zts { "TS" } else { "NTS" }
+        )
+    }));
     let include_root = dev_dir.join("include");
     assert!(
         include_root.join("main/php.h").is_file(),
@@ -85,11 +99,15 @@ fn configure_windows(build: &mut cc::Build) {
     let lib_dir = std::env::var_os("PHP_EMBED_LIB_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| dev_dir.join("lib"));
-    let library = std::env::var("PHP_EMBED_LIB_NAME").unwrap_or_else(|_| "php8".into());
+    let library = std::env::var("PHP_EMBED_LIB_NAME").unwrap_or_else(|_| expected_lib.into());
     assert!(
-        library == "php8" && lib_dir.join("php8.lib").is_file(),
-        "Windows requires the matching NTS php8.lib; TS php8ts builds are not supported"
+        library == expected_lib && lib_dir.join(format!("{expected_lib}.lib")).is_file(),
+        "Windows {} build requires the matching {expected_lib}.lib",
+        if zts { "ZTS (feature 'zts')" } else { "NTS" }
     );
+    if zts {
+        build.define("ZTS", "1");
+    }
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     println!("cargo:rustc-link-lib={library}");
     build.define("PHP_WIN32", None);
