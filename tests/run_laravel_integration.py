@@ -19,7 +19,13 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-SUPPORTED = {"8.2": (10, 11, 12), "8.3": (10, 11, 12), "8.4": (11, 12)}
+SUPPORTED = {
+    "8.2": (10, 11, 12),
+    "8.3": (10, 11, 12),
+    "8.4": (11, 12),
+    "8.5": (11, 12, 13),
+    "8.6": (13),
+}
 VERSIONS = {
     10: {"skeleton": "10.3.3", "framework": "10.50.4"},
     11: {"skeleton": "11.6.1", "framework": "11.57.1"},

@@ -293,3 +293,73 @@ async fn fatal_callback_settles_every_already_queued_response_channel() {
     worker.shutdown();
     std::fs::remove_file(script).unwrap();
 }
+
+#[test]
+fn persistent_worker_clears_header_register_callback_between_requests() {
+    let fixture = include_str!("fixtures/header_callback_worker.php");
+
+    let mut server = Server::start(fixture, 4);
+    let r1 = request(server.port, "GET", "/?mode=register", "", "");
+    assert!(r1.starts_with("HTTP/1.1 200"), "{r1}");
+    assert!(
+        r1.to_ascii_lowercase().contains("x-callback-req: 1"),
+        "{r1}"
+    );
+    let body1: serde_json::Value =
+        serde_json::from_str(r1.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body1["callback_calls_before_send"], 0);
+    assert_eq!(body1["caught_throws_before_send"], 0);
+
+    let r2 = request(server.port, "GET", "/?mode=plain", "", "");
+    assert!(r2.starts_with("HTTP/1.1 200"), "{r2}");
+    assert!(!r2.to_ascii_lowercase().contains("x-callback-req:"), "{r2}");
+    let body2: serde_json::Value =
+        serde_json::from_str(r2.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body2["callback_calls_before_send"], 1);
+    assert_eq!(body2["caught_throws_before_send"], 0);
+
+    let r3 = request(server.port, "GET", "/?mode=caught_throw", "", "");
+    assert!(r3.starts_with("HTTP/1.1 200"), "{r3}");
+    assert!(
+        r3.to_ascii_lowercase().contains("x-callback-caught: yes"),
+        "{r3}"
+    );
+    assert!(!r3.to_ascii_lowercase().contains("x-callback-req:"), "{r3}");
+    let body3: serde_json::Value =
+        serde_json::from_str(r3.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body3["callback_calls_before_send"], 1);
+    assert_eq!(body3["caught_throws_before_send"], 0);
+
+    let r4 = request(server.port, "GET", "/?mode=plain", "", "");
+    assert!(r4.starts_with("HTTP/1.1 200"), "{r4}");
+    assert!(
+        !r4.to_ascii_lowercase().contains("x-callback-caught:"),
+        "{r4}"
+    );
+    assert!(!r4.to_ascii_lowercase().contains("x-callback-req:"), "{r4}");
+    let body4: serde_json::Value =
+        serde_json::from_str(r4.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(body4["callback_calls_before_send"], 1);
+    assert_eq!(body4["caught_throws_before_send"], 1);
+    server.wait_exit();
+
+    let mut throwing = Server::start(fixture, 0);
+    let ok = request(throwing.port, "GET", "/?mode=register", "", "");
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    assert!(
+        ok.to_ascii_lowercase().contains("x-callback-req: 1"),
+        "{ok}"
+    );
+
+    let failed = request(throwing.port, "GET", "/?mode=throw", "", "");
+    assert!(failed.starts_with("HTTP/1.1 500"), "{failed}");
+    assert!(
+        !failed.contains("partial-header-callback-output"),
+        "{failed}"
+    );
+    assert!(
+        !failed.contains("private header callback failure"),
+        "{failed}"
+    );
+    throwing.wait_exit();
+}

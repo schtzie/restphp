@@ -1053,3 +1053,30 @@ fn test_idle_shutdown_signals_after_php_requests_exit_cleanly() {
             .unwrap();
     }
 }
+
+#[test]
+fn test_php_version_smoke_fixtures() {
+    for (fixture, min_minor) in [
+        ("tests/fixtures/php85_smoke.php", 5u32),
+        ("tests/fixtures/php86_smoke.php", 6u32),
+    ] {
+        let server = TestServer::start(fixture).expect("Server should start");
+        let resp = send_http_request(server.port, "GET", "/", &[], None)
+            .expect("Smoke fixture request should succeed");
+        assert_eq!(resp.status_code, 200, "{fixture}: {}", resp.text());
+        let json = resp.json().expect("Smoke fixture should return valid JSON");
+        assert_eq!(json["passed"], true, "{fixture}: {json}");
+
+        let php_version = json["php_version"]
+            .as_str()
+            .expect("php_version must be present");
+        let mut parts = php_version.split('.');
+        let major: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+        let minor: u32 = parts.next().unwrap_or("0").parse().unwrap_or(0);
+        let expects_run = (major, minor) >= (8, min_minor);
+        assert_eq!(
+            json["skipped"], !expects_run,
+            "{fixture} unexpected skipped flag for PHP {php_version}: {json}"
+        );
+    }
+}
