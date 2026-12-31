@@ -100,11 +100,4 @@ extern "C" {
         val: *const c_char,
         track_vars_array: *mut zval,
     );
-
-    // =========================================================================
-    // Zend Engine SAPI Globals (exported from libphp.so)
-    // =========================================================================
-
-    /// Global SAPI state in Non-Thread-Safe (NTS) mode.
-    pub static mut sapi_globals: SapiGlobals;
 }

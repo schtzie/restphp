@@ -9,7 +9,7 @@ pub const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 /// Execution context for an active PHP request.
 ///
 /// Pinned to the worker thread's stack or owned allocation during request execution,
-/// and associated with `sapi_globals.server_context` via `restphp_set_request_info`.
+/// and associated with `restphp_get_server_context()` via `restphp_set_request_info`.
 #[derive(Debug)]
 pub struct WorkerRequestContext {
     /// Inbound HTTP request body (streamed via `read_post` callback into `php://input` or `$_POST`)

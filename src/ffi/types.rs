@@ -1,6 +1,6 @@
 //! C struct definitions and binary layout matches for Zend Engine and PHP SAPI.
 //!
-//! Verified against PHP 8.4.24 (NTS, 64-bit Linux).
+//! Verified against PHP 8.2-8.4 (NTS, 64-bit Linux); PHP 8.5-8.6 guarded by `c/sapi.c` static assertions pending CI verification.
 
 use std::os::raw::{c_char, c_int, c_void};
 
@@ -78,17 +78,6 @@ pub struct SapiHeaders {
 #[repr(C)]
 pub struct zval {
     pub _opaque: [u8; 16],
-}
-
-/// Layout match for `sapi_globals_struct` (648 bytes on 64-bit PHP 8.4 NTS).
-///
-/// `server_context` is guaranteed to reside at offset 0.
-#[repr(C)]
-pub struct SapiGlobals {
-    /// Opaque pointer to user context (points to `WorkerRequestContext`)
-    pub server_context: *mut c_void,
-    /// Remaining fields of `sapi_globals_struct` (request_info, headers, etc.)
-    pub _rest: [u8; 640],
 }
 
 // Zend Result Codes

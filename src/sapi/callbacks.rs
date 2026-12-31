@@ -4,7 +4,7 @@
 //! via `#[no_mangle] pub unsafe extern "C"`.
 
 use crate::ffi::{
-    restphp_register_variable, sapi_globals, zval, SapiHeader, SapiHeaders,
+    restphp_get_server_context, restphp_register_variable, zval, SapiHeader, SapiHeaders,
     SAPI_HEADER_SENT_SUCCESSFULLY,
 };
 use crate::sapi::context::{WorkerRequestContext, MAX_DIAGNOSTIC_BYTES};
@@ -17,10 +17,10 @@ use std::os::raw::{c_char, c_int, c_void};
 ///
 /// # Safety
 /// Called by Zend VM with a valid string pointer and length.
-/// `sapi_globals.server_context` must point to a valid `WorkerRequestContext`.
+/// `restphp_get_server_context()` must point to a valid `WorkerRequestContext`.
 #[no_mangle]
 pub unsafe extern "C" fn restphp_rs_ub_write(str: *const c_char, str_length: usize) -> usize {
-    let ctx_ptr = sapi_globals.server_context as *mut WorkerRequestContext;
+    let ctx_ptr = restphp_get_server_context() as *mut WorkerRequestContext;
     if str.is_null() || str_length == 0 {
         return 0;
     }
@@ -42,7 +42,7 @@ pub unsafe extern "C" fn restphp_rs_flush(server_context: *mut c_void) {
     let ctx_ptr = if !server_context.is_null() {
         server_context as *mut WorkerRequestContext
     } else {
-        sapi_globals.server_context as *mut WorkerRequestContext
+        restphp_get_server_context() as *mut WorkerRequestContext
     };
 
     if !ctx_ptr.is_null() {
@@ -59,7 +59,7 @@ pub unsafe extern "C" fn restphp_rs_flush(server_context: *mut c_void) {
 /// Called by Zend SAPI header sender. `sapi_headers` must point to a valid Zend SAPI headers structure.
 #[no_mangle]
 pub unsafe extern "C" fn restphp_rs_send_headers(sapi_headers: *mut SapiHeaders) -> c_int {
-    let ctx_ptr = sapi_globals.server_context as *mut WorkerRequestContext;
+    let ctx_ptr = restphp_get_server_context() as *mut WorkerRequestContext;
     if !ctx_ptr.is_null() && !sapi_headers.is_null() {
         let ctx = &mut *ctx_ptr;
 
@@ -102,7 +102,7 @@ pub unsafe extern "C" fn restphp_rs_send_headers(sapi_headers: *mut SapiHeaders)
 /// Called by Zend SAPI POST reader with a writable buffer of size `count_bytes`.
 #[no_mangle]
 pub unsafe extern "C" fn restphp_rs_read_post(buffer: *mut c_char, count_bytes: usize) -> usize {
-    let ctx_ptr = sapi_globals.server_context as *mut WorkerRequestContext;
+    let ctx_ptr = restphp_get_server_context() as *mut WorkerRequestContext;
     if ctx_ptr.is_null() || buffer.is_null() || count_bytes == 0 {
         return 0;
     }
@@ -125,7 +125,7 @@ pub unsafe extern "C" fn restphp_rs_read_post(buffer: *mut c_char, count_bytes: 
 
 /// Supplies raw cookie string for Zend's automatic cookie parser (`$_COOKIE`).
 ///
-/// CRITICAL: In PHP 8.4, `sapi_activate` invokes `read_cookies` unconditionally
+/// CRITICAL: In PHP 8.2-8.6, `sapi_activate` invokes `read_cookies` unconditionally
 /// without checking for NULL. This function must NEVER be a NULL function pointer.
 /// Returning NULL from this function safely leaves `$_COOKIE` empty.
 ///
@@ -133,7 +133,7 @@ pub unsafe extern "C" fn restphp_rs_read_post(buffer: *mut c_char, count_bytes: 
 /// Called by Zend `sapi_activate` during request activation.
 #[no_mangle]
 pub unsafe extern "C" fn restphp_rs_read_cookies() -> *mut c_char {
-    let ctx_ptr = sapi_globals.server_context as *mut WorkerRequestContext;
+    let ctx_ptr = restphp_get_server_context() as *mut WorkerRequestContext;
     if ctx_ptr.is_null() {
         return std::ptr::null_mut();
     }
@@ -150,7 +150,7 @@ pub unsafe extern "C" fn restphp_rs_read_cookies() -> *mut c_char {
 /// Called by Zend SAPI variable registration. `track_vars_array` must point to valid PHP array zval.
 #[no_mangle]
 pub unsafe extern "C" fn restphp_rs_register_server_variables(track_vars_array: *mut zval) {
-    let ctx_ptr = sapi_globals.server_context as *mut WorkerRequestContext;
+    let ctx_ptr = restphp_get_server_context() as *mut WorkerRequestContext;
     if ctx_ptr.is_null() || track_vars_array.is_null() {
         return;
     }
@@ -174,7 +174,7 @@ pub unsafe extern "C" fn restphp_rs_log_message(message: *const c_char, syslog_t
     }
 
     let message = CStr::from_ptr(message);
-    let ctx_ptr = sapi_globals.server_context as *mut WorkerRequestContext;
+    let ctx_ptr = restphp_get_server_context() as *mut WorkerRequestContext;
     if !ctx_ptr.is_null() {
         let diagnostics = &mut (*ctx_ptr).diagnostics;
         let remaining = MAX_DIAGNOSTIC_BYTES.saturating_sub(diagnostics.len());
