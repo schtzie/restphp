@@ -30,10 +30,10 @@ while (restphp_handle_request(function () use (&$requestNum, &$callbackCalls, &$
             }
         });
     } elseif ($mode === 'throw') {
-        echo 'partial-header-callback-output';
         header_register_callback(function (): void {
             throw new RuntimeException('private header callback failure');
         });
+        echo 'partial-header-callback-output';
         return;
     }
 
