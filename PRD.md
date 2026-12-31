@@ -36,4 +36,4 @@
 ## 5. Non-Functional Requirements
 - **NFR-1 (Latency)**: p99 latency < 2ms on micro-benchmarks.
 - **NFR-2 (Memory)**: Base server idle memory < 15MB.
-- **NFR-3 (Compatibility)**: Support PHP 8.2+ (ZTS and NTS).
+- **NFR-3 (Compatibility)**: Support PHP 8.2–8.6 (NTS, 64-bit).

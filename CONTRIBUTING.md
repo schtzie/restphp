@@ -17,7 +17,7 @@ For significant architectural changes (such as SAPI lifecycle, worker pool behav
 ### Prerequisites
 
 - **Rust**: Stable toolchain (`rustfmt` and `clippy` components installed)
-- **PHP (NTS)**: PHP `8.2`, `8.3`, or `8.4` with embed library and development headers (`libphp-embed`, `php-dev`)
+- **PHP (NTS, 64-bit)**: PHP `8.2`, `8.3`, `8.4`, `8.5`, or `8.6` with embed library and development headers (`libphp-embed`, `php-dev`)
 - **Build tools**: C compiler (`clang` or `gcc`), `pkg-config`
 - **Python 3**: Required for running Python regression and integration test suites
 
@@ -34,7 +34,7 @@ Install PHP with embed support or use a local NTS PHP build, ensuring `php-confi
 
 #### Windows x64
 
-Use Rust's MSVC toolchain and Visual Studio 2022 C++ Build Tools. Run `.\scripts\setup-windows-php.ps1` from PowerShell to install matching official NTS PHP runtime and development archives, then build in that same terminal. See [Windows native](docs/guide/windows.md) for DLL requirements and the Unix-only Artisan supervisor limitation.
+Use Rust's MSVC toolchain and Visual Studio C++ Build Tools matching your PHP build (`vs16`/`vs17` with Visual Studio 2022 for PHP 8.2–8.5, or `vs18` with Visual Studio 2026 for PHP 8.6; NTS, 64-bit). Run `.\scripts\setup-windows-php.ps1` from PowerShell to install matching official NTS PHP runtime and development archives, then build in that same terminal. See [Windows native](docs/guide/windows.md) for compiler mappings, DLL requirements, and the Unix-only Artisan supervisor limitation.
 
 ### Build
 

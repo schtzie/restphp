@@ -10,8 +10,11 @@ extern "C" {
 #endif
 
 /* Subsystem Lifecycle */
+int restphp_is_zts(void);
 int restphp_sapi_init(void);
 void restphp_sapi_teardown(void);
+int restphp_thread_init(void);
+void restphp_thread_shutdown(void);
 
 /* Request Metadata & Lifecycle */
 void restphp_set_request_info(

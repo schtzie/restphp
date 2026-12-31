@@ -8,6 +8,7 @@
 #include <string.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stddef.h>
 
 #include <main/php.h>
 #include <main/SAPI.h>
@@ -24,20 +25,66 @@
 #include <main/php_output.h>
 #include <main/php_streams.h>
 #include <ext/standard/php_fopen_wrappers.h>
+#ifdef ZTS
+#include <TSRM/TSRM.h>
+#endif
 
 #ifdef ZTS
-#error "RestPHP requires a non-thread-safe (NTS) PHP build"
+#  if defined(_MSC_VER)
+#    define RESTPHP_TLS __declspec(thread)
+#  elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#    define RESTPHP_TLS _Thread_local
+#  else
+#    define RESTPHP_TLS __thread
+#  endif
+#else
+#  define RESTPHP_TLS
 #endif
+
+#if defined(_MSC_VER) && (!defined(__STDC_VERSION__) || __STDC_VERSION__ < 201112L)
+#define RESTPHP_STATIC_ASSERT(cond, msg) typedef char restphp_sa_##msg[(cond) ? 1 : -1]
+#else
+#define RESTPHP_STATIC_ASSERT(cond, msg) _Static_assert(cond, #msg)
+#endif
+
+RESTPHP_STATIC_ASSERT(sizeof(void *) == 8, ptr_size_must_be_8);
+RESTPHP_STATIC_ASSERT(offsetof(sapi_globals_struct, server_context) == 0, sapi_globals_server_context_offset_0);
+RESTPHP_STATIC_ASSERT(sizeof(zend_llist) == 56, zend_llist_size_56);
+RESTPHP_STATIC_ASSERT(offsetof(zend_llist, head) == 0, zend_llist_head_offset_0);
+RESTPHP_STATIC_ASSERT(offsetof(zend_llist, tail) == 8, zend_llist_tail_offset_8);
+RESTPHP_STATIC_ASSERT(offsetof(zend_llist, count) == 16, zend_llist_count_offset_16);
+RESTPHP_STATIC_ASSERT(offsetof(zend_llist, size) == 24, zend_llist_size_offset_24);
+RESTPHP_STATIC_ASSERT(offsetof(zend_llist, dtor) == 32, zend_llist_dtor_offset_32);
+RESTPHP_STATIC_ASSERT(offsetof(zend_llist, persistent) == 40, zend_llist_persistent_offset_40);
+RESTPHP_STATIC_ASSERT(offsetof(zend_llist, traverse_ptr) == 48, zend_llist_traverse_ptr_offset_48);
+RESTPHP_STATIC_ASSERT(offsetof(zend_llist_element, next) == 0, zend_llist_element_next_offset_0);
+RESTPHP_STATIC_ASSERT(offsetof(zend_llist_element, prev) == 8, zend_llist_element_prev_offset_8);
+RESTPHP_STATIC_ASSERT(offsetof(zend_llist_element, data) == 16, zend_llist_element_data_offset_16);
+RESTPHP_STATIC_ASSERT(sizeof(sapi_header_struct) == 16, sapi_header_struct_size_16);
+RESTPHP_STATIC_ASSERT(offsetof(sapi_header_struct, header) == 0, sapi_header_struct_header_offset_0);
+RESTPHP_STATIC_ASSERT(offsetof(sapi_header_struct, header_len) == 8, sapi_header_struct_header_len_offset_8);
+RESTPHP_STATIC_ASSERT(sizeof(sapi_headers_struct) == 80, sapi_headers_struct_size_80);
+RESTPHP_STATIC_ASSERT(offsetof(sapi_headers_struct, headers) == 0, sapi_headers_struct_headers_offset_0);
+RESTPHP_STATIC_ASSERT(offsetof(sapi_headers_struct, http_response_code) == 56, sapi_headers_struct_http_response_code_offset_56);
+RESTPHP_STATIC_ASSERT(offsetof(sapi_headers_struct, send_default_content_type) == 60, sapi_headers_struct_send_default_content_type_offset_60);
+RESTPHP_STATIC_ASSERT(offsetof(sapi_headers_struct, mimetype) == 64, sapi_headers_struct_mimetype_offset_64);
+RESTPHP_STATIC_ASSERT(offsetof(sapi_headers_struct, http_status_line) == 72, sapi_headers_struct_http_status_line_offset_72);
+RESTPHP_STATIC_ASSERT(sizeof(zval) == 16, zval_size_16);
+RESTPHP_STATIC_ASSERT(SUCCESS == 0 && FAILURE == -1, zend_result_codes);
+RESTPHP_STATIC_ASSERT(
+    SAPI_HEADER_SENT_SUCCESSFULLY == 1 && SAPI_HEADER_DO_SEND == 2 && SAPI_HEADER_SEND_FAILED == 3,
+    sapi_header_return_codes
+);
 
 extern int restphp_rs_worker_next(void *bridge);
 extern void restphp_rs_worker_finish(void *bridge, int success);
-static void *restphp_worker_bridge = NULL;
-static bool restphp_worker_stopped = false;
-static bool restphp_worker_in_callback = false;
-static bool restphp_variable_bailout = false;
-static bool restphp_request_modules_live = true;
-static zval restphp_boot_env;
-static zval restphp_boot_server;
+static RESTPHP_TLS void *restphp_worker_bridge = NULL;
+static RESTPHP_TLS bool restphp_worker_stopped = false;
+static RESTPHP_TLS bool restphp_worker_in_callback = false;
+static RESTPHP_TLS bool restphp_variable_bailout = false;
+static RESTPHP_TLS bool restphp_request_modules_live = true;
+static RESTPHP_TLS zval restphp_boot_env;
+static RESTPHP_TLS zval restphp_boot_server;
 
 static void restphp_sapi_register_variables(zval *variables);
 PHP_FUNCTION(restphp_handle_request);
@@ -140,7 +187,7 @@ static void restphp_ini_defaults(HashTable *configuration_hash) {
 }
 
 /*
- * Dedicated SAPI Module Struct (280 bytes on x86_64)
+ * Dedicated SAPI Module Struct (280 bytes on 8.2-8.4, 288 bytes on 8.5+ x86_64)
  */
 static sapi_module_struct restphp_sapi_module = {
     "restphp",                             /* name */
@@ -178,16 +225,47 @@ static sapi_module_struct restphp_sapi_module = {
     1,                                     /* phpinfo_as_text */
     NULL,                                  /* ini_entries */
     restphp_functions,                     /* additional_functions */
-    NULL                                   /* input_filter_init */
+    NULL,                                  /* input_filter_init */
+#if PHP_VERSION_ID >= 80500
+    NULL,                                  /* pre_request_init */
+#endif
 };
 
 /*
  * Subsystem Lifecycle Implementation
  */
 
+int restphp_is_zts(void) {
+#ifdef ZTS
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int restphp_thread_init(void) {
+#ifdef ZTS
+    if (!ts_resource(0)) {
+        return FAILURE;
+    }
+#endif
+    return SUCCESS;
+}
+
+void restphp_thread_shutdown(void) {
+#ifdef ZTS
+    ts_free_thread();
+#endif
+}
+
 int restphp_sapi_init(void) {
     volatile int status = FAILURE;
     volatile bool sapi_initialized = false;
+#ifdef ZTS
+    if (!php_tsrm_startup()) {
+        return FAILURE;
+    }
+#endif
     zend_first_try {
 #ifdef SIGPIPE
         signal(SIGPIPE, SIG_IGN);
@@ -204,12 +282,17 @@ int restphp_sapi_init(void) {
     } zend_catch {
         status = FAILURE;
     } zend_end_try();
-    if (status != SUCCESS && sapi_initialized) {
-        zend_first_try {
-            sapi_shutdown();
-        } zend_catch {
-            restphp_rs_log_message("PHP SAPI cleanup after startup failure bailed out", 3);
-        } zend_end_try();
+    if (status != SUCCESS) {
+        if (sapi_initialized) {
+            zend_first_try {
+                sapi_shutdown();
+            } zend_catch {
+                restphp_rs_log_message("PHP SAPI cleanup after startup failure bailed out", 3);
+            } zend_end_try();
+        }
+#ifdef ZTS
+        tsrm_shutdown();
+#endif
     }
     return status;
 }
@@ -225,6 +308,9 @@ void restphp_sapi_teardown(void) {
     } zend_catch {
         restphp_rs_log_message("PHP SAPI shutdown bailed out", 3);
     } zend_end_try();
+#ifdef ZTS
+    tsrm_shutdown();
+#endif
 }
 
 /*
@@ -456,10 +542,18 @@ static void restphp_reset_http_state(void) {
         SG(request_info).request_body = NULL;
     }
     sapi_deactivate();
+#if PHP_VERSION_ID >= 80600
+    if (ZEND_FCC_INITIALIZED(SG(send_header_fcc))) {
+        zend_fcall_info_cache fcc = SG(send_header_fcc);
+        SG(send_header_fcc) = empty_fcall_info_cache;
+        zend_fcc_dtor(&fcc);
+    }
+#else
     if (!Z_ISUNDEF(SG(callback_func))) {
         zval_ptr_dtor(&SG(callback_func));
         ZVAL_UNDEF(&SG(callback_func));
     }
+#endif
     restphp_clear_request_info();
     sapi_activate();
     SG(sapi_headers).http_response_code = 200;

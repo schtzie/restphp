@@ -1,6 +1,6 @@
 # Windows native
 
-RestPHP's Windows build targets x64 MSVC and PHP 8.2, 8.3, or 8.4 Non Thread Safe (NTS). It embeds `php8.dll` directly; WSL and Docker are not required. Windows ARM64 and 32-bit PHP builds are not supported.
+RestPHP's Windows build targets x64 MSVC and PHP 8.2, 8.3, 8.4, 8.5, or 8.6 Non Thread Safe (NTS, x64). It embeds `php8.dll` directly; WSL and Docker are not required. Windows ARM64 and 32-bit PHP builds are not supported.
 
 ## Download a prebuilt executable
 
@@ -21,7 +21,11 @@ Replace the entrypoint with your application's PHP file. Keep the bundled DLLs b
 Install these prerequisites:
 
 - [Rust](https://rustup.rs/) with the `x86_64-pc-windows-msvc` toolchain.
-- [Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with **Desktop development with C++** and the Windows SDK.
+- Visual Studio C++ Build Tools ([Visual Studio 2022 Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) for PHP 8.2–8.5, or Visual Studio 2026 / `windows-2025` runner for PHP 8.6) with **Desktop development with C++** and the Windows SDK.
+  - Compiler mapping for official PHP for Windows NTS x64 builds:
+    - `vs16`: PHP 8.2, 8.3
+    - `vs17`: PHP 8.4, 8.5 (VS 2022)
+    - `vs18`: PHP 8.6 (VS 2026 / `windows-2025` runner)
 - The [x64 Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
 - Git and PowerShell.
 
@@ -83,6 +87,6 @@ Ctrl-C and Ctrl-Break initiate graceful draining. `--watch` starts its child in 
 
 ## Windows verification and binaries
 
-`.github/workflows/windows.yml` builds and tests the native executable on Windows Server 2022 with PHP 8.2, 8.3, and 8.4 NTS. The tests cover CLI evaluation, HTTP requests, headers, bodies, state reset, persistent callbacks, recycling, Unicode paths, Ctrl-Break shutdown, and watch reload.
+`.github/workflows/windows.yml` defines matrix jobs for PHP 8.2, 8.3, 8.4, and 8.5 NTS on `windows-2022` (`vs16`/`vs17`) and PHP 8.6 NTS on `windows-2025` (`vs18`, VS 2026); PHP 8.5 and 8.6 await CI run verification. The tests cover CLI evaluation, HTTP requests, headers, bodies, state reset, persistent callbacks, recycling, Unicode paths, Ctrl-Break shutdown, and watch reload.
 
 Successful Windows workflow runs upload a `restphp-windows-x86_64` artifact containing a ZIP with the release executable and its matching PHP runtime. Tag-triggered runs also attach that ZIP to the GitHub release. Older releases made before this workflow do not include it. Extract the whole ZIP, not just `restphp.exe`.

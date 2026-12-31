@@ -1,11 +1,13 @@
 //! Persistent Zend worker pool.
 //!
-//! PHP's NTS build has process-global engine state, so this runtime deliberately
-//! hosts exactly one Zend VM per RestPHP process. Horizontal scaling belongs to a
-//! process supervisor, not multiple threads in this process.
+//! On NTS builds, PHP has process-global engine state, so this runtime hosts
+//! exactly one Zend VM per process. On ZTS builds, multiple worker threads share
+//! one TSRM/SAPI process initialization while isolating per-thread Zend state.
 
 pub use crate::sapi::ExecutionTarget;
-use crate::sapi::{php_filename, PhpEngine, PhpResponse, WorkerRequestContext};
+use crate::sapi::{
+    is_zts, php_filename, PhpEngine, PhpResponse, SapiRuntimeGuard, WorkerRequestContext,
+};
 use bytes::Bytes;
 use crossbeam_channel::{bounded, Sender, TrySendError};
 use std::ffi::CString;
@@ -74,7 +76,9 @@ struct AdmissionState {
 struct PoolInner {
     sender: Sender<WorkerCommand>,
     admission: Mutex<AdmissionState>,
-    join_handle: Mutex<Option<thread::JoinHandle<()>>>,
+    join_handles: Mutex<Vec<thread::JoinHandle<()>>>,
+    sapi_guard: Mutex<Option<Arc<SapiRuntimeGuard>>>,
+    worker_count: usize,
     max_requests: u64,
     draining: Arc<AtomicBool>,
     drain_notify: watch::Sender<bool>,
@@ -117,17 +121,29 @@ impl WorkerHandle {
         Self::start(num_workers, max_requests, max_queue, None)
     }
 
-    /// Boots a script once and waits until it enters `restphp_handle_request`.
-    /// Recycling ends this VM; a supervisor must start a replacement process.
+    /// Boots a script once per worker and waits until all workers enter
+    /// `restphp_handle_request`. Recycling ends this process; a supervisor
+    /// must start a replacement process.
     pub fn new_persistent(
         script: PathBuf,
+        max_requests: u64,
+        max_queue: usize,
+    ) -> Result<Self, String> {
+        Self::new_persistent_pool(script, 1, max_requests, max_queue)
+    }
+
+    /// Boots a persistent callback script on `num_workers` workers (requires a
+    /// ZTS PHP build when `num_workers > 1`).
+    pub fn new_persistent_pool(
+        script: PathBuf,
+        num_workers: usize,
         max_requests: u64,
         max_queue: usize,
     ) -> Result<Self, String> {
         let script = script
             .canonicalize()
             .map_err(|e| format!("Invalid worker script: {e}"))?;
-        Self::start(1, max_requests, max_queue, Some(script))
+        Self::start(num_workers, max_requests, max_queue, Some(script))
     }
 
     fn start(
@@ -136,9 +152,13 @@ impl WorkerHandle {
         max_queue: usize,
         persistent_script: Option<PathBuf>,
     ) -> Result<Self, String> {
-        if num_workers != 1 {
+        if num_workers == 0 {
+            return Err("num_workers must be greater than zero".to_string());
+        }
+        let zts = is_zts();
+        if num_workers != 1 && !zts {
             return Err(
-                "RestPHP currently supports exactly one PHP worker per process because the embedded PHP build is NTS; use a process supervisor or container replicas for horizontal scaling."
+                "RestPHP currently supports exactly one PHP worker per process because the embedded PHP build is NTS; build against a ZTS PHP runtime or use a process supervisor for horizontal scaling."
                     .to_string(),
             );
         }
@@ -146,81 +166,147 @@ impl WorkerHandle {
             return Err("max_queue must be greater than zero".to_string());
         }
 
+        let sapi_guard = if zts {
+            Some(Arc::new(SapiRuntimeGuard::acquire()?))
+        } else {
+            None
+        };
+
         let (sender, receiver) = bounded::<WorkerCommand>(max_queue);
-        let (ready_tx, ready_rx) = bounded::<Result<(), String>>(1);
+        let (ready_tx, ready_rx) = bounded::<Result<(), String>>(num_workers);
         let (drain_notify, _) = watch::channel(false);
-        let worker_drain_notify = drain_notify.clone();
         let draining = Arc::new(AtomicBool::new(false));
-        let worker_draining = Arc::clone(&draining);
+        let settled_requests = Arc::new(AtomicU64::new(0));
+        let mut join_handles = Vec::with_capacity(num_workers);
 
-        let join_handle = thread::Builder::new()
-            .name("restphp-worker-0".to_string())
-            .spawn(move || match init_engine(0) {
-                Ok(engine) => {
-                    if let Some(script) = persistent_script {
-                        persistent_worker_loop(
-                            receiver,
-                            engine,
-                            script,
-                            ready_tx,
-                            max_requests,
-                            worker_draining,
-                            worker_drain_notify,
-                        );
-                    } else {
-                        let _ = ready_tx.send(Ok(()));
-                        worker_loop(
-                            0,
-                            receiver,
-                            engine,
-                            max_requests,
-                            worker_draining,
-                            worker_drain_notify,
-                        );
+        for id in 0..num_workers {
+            let worker_receiver = receiver.clone();
+            let worker_ready = ready_tx.clone();
+            let worker_draining = Arc::clone(&draining);
+            let worker_drain_notify = drain_notify.clone();
+            let worker_settled = Arc::clone(&settled_requests);
+            let worker_script = persistent_script.clone();
+            let worker_guard = sapi_guard.clone();
+
+            let spawn_res = thread::Builder::new()
+                .name(format!("restphp-worker-{id}"))
+                .spawn(move || {
+                    let _worker_guard = worker_guard;
+                    let engine_res = match _worker_guard.as_ref() {
+                        Some(guard) => {
+                            tracing::info!(
+                                "🐘 [Worker-{id}] Attaching ZTS thread to shared PHP runtime..."
+                            );
+                            PhpEngine::init_worker_thread(guard)
+                        }
+                        None => init_engine(id),
+                    };
+                    match engine_res {
+                        Ok(engine) => {
+                            if let Some(script) = worker_script {
+                                persistent_worker_loop(
+                                    id,
+                                    num_workers,
+                                    worker_receiver,
+                                    engine,
+                                    script,
+                                    worker_ready,
+                                    worker_settled,
+                                    max_requests,
+                                    worker_draining,
+                                    worker_drain_notify,
+                                );
+                            } else {
+                                let _ = worker_ready.send(Ok(()));
+                                worker_loop(
+                                    id,
+                                    worker_receiver,
+                                    engine,
+                                    worker_settled,
+                                    max_requests,
+                                    worker_draining,
+                                    worker_drain_notify,
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            let _ = worker_ready.send(Err(err));
+                        }
                     }
-                }
-                Err(err) => {
-                    let _ = ready_tx.send(Err(err));
-                }
-            })
-            .map_err(|e| format!("Failed to spawn PHP worker: {e}"))?;
+                });
 
-        match ready_rx.recv() {
-            Ok(Ok(())) => {
-                println!(
-                    "🐘 [RestPHP] PHP worker is ready (max_requests: {}, max_queue: {})",
-                    if max_requests == 0 {
-                        "unlimited".to_string()
-                    } else {
-                        max_requests.to_string()
-                    },
-                    max_queue
-                );
-                Ok(Self {
-                    inner: Arc::new(PoolInner {
-                        sender,
-                        admission: Mutex::new(AdmissionState {
-                            accepting: true,
-                            accepted_requests: 0,
-                            shutdown_enqueued: false,
-                        }),
-                        join_handle: Mutex::new(Some(join_handle)),
-                        max_requests,
-                        draining,
-                        drain_notify,
-                    }),
-                    owner: true,
-                })
-            }
-            Ok(Err(err)) => {
-                let _ = join_handle.join();
-                Err(format!("Failed to initialize PHP worker: {err}"))
-            }
-            Err(_) => {
-                let _ = join_handle.join();
-                Err("PHP worker exited before reporting readiness".to_string())
+            match spawn_res {
+                Ok(handle) => join_handles.push(handle),
+                Err(e) => {
+                    for _ in 0..join_handles.len() {
+                        let _ = sender.send(WorkerCommand::Shutdown);
+                    }
+                    for handle in join_handles {
+                        let _ = handle.join();
+                    }
+                    return Err(format!("Failed to spawn PHP worker {id}: {e}"));
+                }
             }
         }
+        drop(ready_tx);
+
+        let mut init_error = None;
+        for _ in 0..num_workers {
+            match ready_rx.recv() {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    if init_error.is_none() {
+                        init_error = Some(format!("Failed to initialize PHP worker: {err}"));
+                    }
+                }
+                Err(_) => {
+                    if init_error.is_none() {
+                        init_error =
+                            Some("PHP worker exited before reporting readiness".to_string());
+                    }
+                }
+            }
+        }
+
+        if let Some(err) = init_error {
+            for _ in 0..num_workers {
+                let _ = sender.send(WorkerCommand::Shutdown);
+            }
+            for handle in join_handles {
+                let _ = handle.join();
+            }
+            return Err(err);
+        }
+
+        println!(
+            "🐘 [RestPHP] {} PHP worker{} ready (mode: {}, max_requests: {}, max_queue: {})",
+            num_workers,
+            if num_workers == 1 { " is" } else { "s are" },
+            if zts { "ZTS" } else { "NTS" },
+            if max_requests == 0 {
+                "unlimited".to_string()
+            } else {
+                max_requests.to_string()
+            },
+            max_queue
+        );
+        Ok(Self {
+            inner: Arc::new(PoolInner {
+                sender,
+                admission: Mutex::new(AdmissionState {
+                    accepting: true,
+                    accepted_requests: 0,
+                    shutdown_enqueued: false,
+                }),
+                join_handles: Mutex::new(join_handles),
+                sapi_guard: Mutex::new(sapi_guard),
+                worker_count: num_workers,
+                max_requests,
+                draining,
+                drain_notify,
+            }),
+            owner: true,
+        })
     }
 
     /// Convenience: starts one worker with no request-limit recycle.
@@ -251,9 +337,9 @@ impl WorkerHandle {
         TOTAL_REQUESTS.load(Ordering::Relaxed)
     }
 
-    /// NTS mode supports one PHP worker per process.
+    /// Number of PHP worker threads in this pool.
     pub fn worker_count(&self) -> usize {
-        1
+        self.inner.worker_count
     }
 
     /// Dispatches a job without ever blocking a Tokio runtime thread on a full
@@ -393,16 +479,22 @@ impl WorkerHandle {
         };
 
         if enqueue_shutdown {
-            // This blocking send happens only during owner shutdown. It queues
-            // the sentinel after all accepted jobs, which gives those jobs a
-            // deterministic drain before the Zend VM is torn down.
-            let _ = self.inner.sender.send(WorkerCommand::Shutdown);
+            // Queue one sentinel per worker after all accepted jobs so every
+            // worker drains deterministically before TSRM/SAPI teardown.
+            for _ in 0..self.inner.worker_count {
+                let _ = self.inner.sender.send(WorkerCommand::Shutdown);
+            }
         }
 
-        if let Ok(mut join_handle) = self.inner.join_handle.lock() {
-            if let Some(handle) = join_handle.take() {
+        if let Ok(mut join_handles) = self.inner.join_handles.lock() {
+            for handle in join_handles.drain(..) {
                 let _ = handle.join();
             }
+        }
+
+        // Only tear down shared ZTS SAPI/TSRM after every worker thread has exited.
+        if let Ok(mut guard) = self.inner.sapi_guard.lock() {
+            guard.take();
         }
     }
 }
@@ -415,16 +507,17 @@ impl Drop for WorkerHandle {
     }
 }
 
-/// Main loop for the one PHP worker thread.
+/// Main loop for a PHP worker thread.
 fn worker_loop(
     id: usize,
     receiver: crossbeam_channel::Receiver<WorkerCommand>,
     engine: PhpEngine,
+    settled_requests: Arc<AtomicU64>,
     max_requests: u64,
     draining: Arc<AtomicBool>,
     drain_notify: watch::Sender<bool>,
 ) {
-    let mut settled_requests = 0_u64;
+    let mut local_settled = 0_u64;
 
     while let Ok(command) = receiver.recv() {
         let job = match command {
@@ -435,8 +528,9 @@ fn worker_loop(
         // A client that disconnected while the job was queued must not trigger
         // PHP user code after the response receiver has been dropped.
         if job.respond_to.is_closed() {
-            settled_requests += 1;
-            notify_process_drain(settled_requests, max_requests, &draining, &drain_notify);
+            local_settled += 1;
+            let total = settled_requests.fetch_add(1, Ordering::AcqRel) + 1;
+            notify_process_drain(total, max_requests, &draining, &drain_notify);
             continue;
         }
 
@@ -449,12 +543,13 @@ fn worker_loop(
 
         let response = execute_job(&engine, id, &mut ctx, &job);
         let _ = job.respond_to.send(response);
-        settled_requests += 1;
-        notify_process_drain(settled_requests, max_requests, &draining, &drain_notify);
+        local_settled += 1;
+        let total = settled_requests.fetch_add(1, Ordering::AcqRel) + 1;
+        notify_process_drain(total, max_requests, &draining, &drain_notify);
     }
 
-    tracing::info!("🛑 [Worker-{id}] Shutting down after {settled_requests} settled jobs.");
-    // PhpEngine::drop() tears down the PHP module after every accepted job has drained.
+    tracing::info!("🛑 [Worker-{id}] Shutting down after {local_settled} settled jobs.");
+    // In NTS, PhpEngine::drop() tears down the PHP module; in ZTS it frees TSRM TLS.
     draining.store(true, Ordering::Release);
     let _ = drain_notify.send(true);
 }
@@ -655,11 +750,12 @@ impl ActivePersistentRequest {
 }
 
 struct PersistentBridge {
+    id: usize,
     receiver: crossbeam_channel::Receiver<WorkerCommand>,
     ready: Option<Sender<Result<(), String>>>,
     active: Option<Box<ActivePersistentRequest>>,
     script: PathBuf,
-    settled: u64,
+    settled: Arc<AtomicU64>,
     max_requests: u64,
     draining: Arc<AtomicBool>,
     drain_notify: watch::Sender<bool>,
@@ -668,7 +764,9 @@ struct PersistentBridge {
 
 impl PersistentBridge {
     fn next(&mut self) -> bool {
-        if self.failed || (self.max_requests > 0 && self.settled >= self.max_requests) {
+        if self.failed
+            || (self.max_requests > 0 && self.settled.load(Ordering::Acquire) >= self.max_requests)
+        {
             return false;
         }
         if let Some(ready) = self.ready.take() {
@@ -680,14 +778,9 @@ impl PersistentBridge {
                 Ok(WorkerCommand::Shutdown) | Err(_) => return false,
             };
             if job.respond_to.is_closed() {
-                self.settled += 1;
-                notify_process_drain(
-                    self.settled,
-                    self.max_requests,
-                    &self.draining,
-                    &self.drain_notify,
-                );
-                if self.max_requests > 0 && self.settled >= self.max_requests {
+                let total = self.settled.fetch_add(1, Ordering::AcqRel) + 1;
+                notify_process_drain(total, self.max_requests, &self.draining, &self.drain_notify);
+                if self.max_requests > 0 && total >= self.max_requests {
                     return false;
                 }
                 continue;
@@ -702,15 +795,15 @@ impl PersistentBridge {
                     return true;
                 }
                 Err((respond_to, error)) => {
-                    let _ = respond_to.send(worker_error_response(0, error));
-                    self.settled += 1;
+                    let _ = respond_to.send(worker_error_response(self.id, error));
+                    let total = self.settled.fetch_add(1, Ordering::AcqRel) + 1;
                     notify_process_drain(
-                        self.settled,
+                        total,
                         self.max_requests,
                         &self.draining,
                         &self.drain_notify,
                     );
-                    if self.max_requests > 0 && self.settled >= self.max_requests {
+                    if self.max_requests > 0 && total >= self.max_requests {
                         return false;
                     }
                 }
@@ -737,20 +830,15 @@ impl PersistentBridge {
                 }
             } else {
                 let mut response = worker_error_response(
-                    0,
+                    self.id,
                     "Persistent PHP callback failed; worker is stopping".to_string(),
                 );
                 response.diagnostics = std::mem::take(&mut context.diagnostics);
                 response
             };
             let _ = job.respond_to.send(response);
-            self.settled += 1;
-            notify_process_drain(
-                self.settled,
-                self.max_requests,
-                &self.draining,
-                &self.drain_notify,
-            );
+            let total = self.settled.fetch_add(1, Ordering::AcqRel) + 1;
+            notify_process_drain(total, self.max_requests, &self.draining, &self.drain_notify);
         }
         self.failed |= !success;
     }
@@ -778,21 +866,26 @@ pub unsafe extern "C" fn restphp_rs_worker_finish(bridge: *mut c_void, success: 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn persistent_worker_loop(
+    id: usize,
+    num_workers: usize,
     receiver: crossbeam_channel::Receiver<WorkerCommand>,
     engine: PhpEngine,
     script: PathBuf,
     ready: Sender<Result<(), String>>,
+    settled: Arc<AtomicU64>,
     max_requests: u64,
     draining: Arc<AtomicBool>,
     drain_notify: watch::Sender<bool>,
 ) {
     let mut bridge = PersistentBridge {
+        id,
         receiver,
         ready: Some(ready),
         active: None,
         script: script.clone(),
-        settled: 0,
+        settled,
         max_requests,
         draining,
         drain_notify,
@@ -827,12 +920,16 @@ fn persistent_worker_loop(
     bridge.finish(false);
     bridge.draining.store(true, Ordering::Release);
     let _ = bridge.drain_notify.send(true);
-    // Settle accepted jobs even when fatal PHP errors terminate the callback loop.
-    for command in bridge.receiver.try_iter() {
-        if let WorkerCommand::Job(job) = command {
-            let _ = job
-                .respond_to
-                .send(worker_error_response(0, "PHP worker stopped".to_string()));
+    // In single-worker mode, immediately settle every queued job after a fatal
+    // callback failure. In ZTS multi-worker mode, let peer workers finish or
+    // shut down through the drain signal rather than racing on the shared queue.
+    if num_workers == 1 {
+        for command in bridge.receiver.try_iter() {
+            if let WorkerCommand::Job(job) = command {
+                let _ = job
+                    .respond_to
+                    .send(worker_error_response(id, "PHP worker stopped".to_string()));
+            }
         }
     }
 }

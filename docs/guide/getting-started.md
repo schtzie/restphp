@@ -7,7 +7,7 @@ Welcome to **RestPHP**, the persistent application server and runtime for PHP po
 ## ⚡ System Requirements
 
 RestPHP targets Linux (x86_64, arm64), macOS, and native Windows x64 (MSVC):
-- **PHP**: 8.2, 8.3, or 8.4 (`libphp-embed` / `php-dev`)
+- **PHP**: 8.2, 8.3, 8.4, 8.5, or 8.6 (NTS, 64-bit; `libphp-embed` / `php-dev`)
 - **Operating System**: Linux kernel 5.4+, macOS 12+, or Windows x64
 - **Rust Toolchain**: current stable (only if compiling from source)
 

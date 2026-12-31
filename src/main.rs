@@ -193,16 +193,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     config
         .validate()
         .map_err(|error| format!("Invalid server configuration: {error}"))?;
-    if options.workers != 1 {
-        return Err("the NTS PHP runtime requires --workers 1".into());
+    if options.workers == 0 {
+        return Err("--workers must be greater than zero".into());
+    }
+    if options.workers != 1 && !restphp::sapi::is_zts() {
+        return Err(
+            "the NTS PHP runtime requires --workers 1; build against a ZTS PHP runtime for multi-worker mode"
+                .into(),
+        );
     }
     let tls = options.tls.prepare().await?;
 
     // Zend snapshots process signal handlers during initialization.
     let termination_signal = shutdown_signal();
     let worker = if options.persistent_worker.is_some() {
-        WorkerHandle::new_persistent(
+        WorkerHandle::new_persistent_pool(
             std::path::PathBuf::from(&entrypoint),
+            options.workers,
             options.max_requests,
             options.max_queue,
         )
