@@ -169,12 +169,15 @@ impl TlsOptions {
             if roots.is_empty() {
                 return Err("--acme-ca-cert must contain at least one CA certificate".into());
             }
-            let client = rustls::ClientConfig::builder_with_provider(
-                rustls::crypto::ring::default_provider().into(),
-            )
-            .with_safe_default_protocol_versions()?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+            // rustls 0.23.48+ deprecated ring::default_provider (no post-quantum key exchange).
+            // Keep ring to match rustls-acme's `ring` feature and avoid pulling aws-lc-sys
+            // (CMake/NASM build requirements) into Windows/Linux builds until a dedicated migration.
+            #[allow(deprecated)]
+            let provider = rustls::crypto::ring::default_provider().into();
+            let client = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
             config = config.client_tls_config(Arc::new(client));
         }
         Ok(Some(TlsConfig::Acme(config.state())))
