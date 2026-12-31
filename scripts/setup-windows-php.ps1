@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("8.2", "8.3", "8.4")]
+    [ValidateSet("8.2", "8.3", "8.4", "8.5", "8.6")]
     [string]$PhpVersion = "8.4",
     [string]$InstallDir = (Join-Path $env:LOCALAPPDATA "RestPHP\php-$PhpVersion")
 )
@@ -11,7 +11,14 @@ if (Test-Path $InstallDir) {
 
 $baseUrl = "https://windows.php.net/downloads/releases"
 $releases = Invoke-RestMethod "$baseUrl/releases.json"
-$compiler = if ($PhpVersion -eq "8.4") { "vs17" } else { "vs16" }
+$compiler = switch ($PhpVersion) {
+    "8.2" { "vs16" }
+    "8.3" { "vs16" }
+    "8.4" { "vs17" }
+    "8.5" { "vs17" }
+    "8.6" { "vs18" }
+    default { throw "Unsupported PHP version: $PhpVersion" }
+}
 $release = $releases.$PhpVersion."nts-$compiler-x64"
 if (-not $release.zip.path -or -not $release.devel_pack.path) {
     throw "No official PHP $PhpVersion NTS x64 runtime and development pack found."
@@ -44,7 +51,7 @@ $env:PHPRC = Join-Path $runtime "php.ini-development"
 $env:PATH = "$runtime;$env:PATH"
 & "$runtime\php.exe" -r 'if (PHP_ZTS || PHP_INT_SIZE !== 8) { exit(1); } echo PHP_VERSION, PHP_EOL;'
 if ($LASTEXITCODE -ne 0) {
-    throw "PHP could not start. Install the x64 Visual C++ Redistributable for Visual Studio 2022."
+    throw "PHP could not start. Install the x64 Visual C++ Redistributable for Visual Studio 2022 (PHP 8.2-8.5) or Visual Studio 2026 (PHP 8.6)."
 }
 
 if ($env:GITHUB_ENV) {

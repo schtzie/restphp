@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: ["8.2", "8.3", "8.4"]
+        php: ["8.2", "8.3", "8.4", "8.5", "8.6"]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-php-embed
@@ -108,7 +108,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Laravel 10 supports PHP 8.1-8.3; Laravel 11/12 support 8.2-8.4.
+          # Official upstream support: Laravel 10 (8.1-8.3), 11 (8.2-8.4), 12 (8.2-8.5).
+          # (8.5, 11) and (8.6, 12) are Composer-allowed forward-compat checks pending CI verification.
           - {php: "8.2", laravel: "10"}
           - {php: "8.2", laravel: "11"}
           - {php: "8.2", laravel: "12"}
@@ -117,6 +118,9 @@ jobs:
           - {php: "8.3", laravel: "12"}
           - {php: "8.4", laravel: "11"}
           - {php: "8.4", laravel: "12"}
+          - {php: "8.5", laravel: "11"}
+          - {php: "8.5", laravel: "12"}
+          - {php: "8.6", laravel: "12"}
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-php-embed
