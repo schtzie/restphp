@@ -27,18 +27,24 @@ class RestPhpClient implements StoppableClient
 
     public function error(Throwable $e, Application $app, Request $request, RequestContext $context): void
     {
-        (new Response(
-            Octane::formatExceptionForClient($e, (bool) $app->make('config')->get('app.debug')),
-            500,
-            ['Content-Type' => 'text/plain'],
-        ))->send();
-
-        // Worker-level failures may leave listeners or singleton services dirty.
-        $this->stop();
+        try {
+            if (!headers_sent()) {
+                (new Response(
+                    Octane::formatExceptionForClient($e, (bool) $app->make('config')->get('app.debug')),
+                    500,
+                    ['Content-Type' => 'text/plain'],
+                ))->send();
+            }
+        } finally {
+            // Worker-level failures may leave listeners or singleton services dirty.
+            $this->stop();
+        }
     }
 
     public function stop(): void
     {
-        restphp_stop_worker();
+        if (function_exists('restphp_stop_worker')) {
+            restphp_stop_worker();
+        }
     }
 }
